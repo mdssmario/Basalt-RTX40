@@ -578,9 +578,21 @@ __device__ __forceinline__ float2 ue4m3x2_float2(unsigned v) {
 }
 // d = A (16 tokens x 16 values, E4M3) * B (16 values x 8 weight rows, E4M3), from a zero accumulator
 __device__ __forceinline__ void mma_e4m3(float* d, unsigned a0, unsigned a1, unsigned b) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
     asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.e4m3.e4m3.f32 {%0,%1,%2,%3}, {%4,%5}, {%6}, {%7,%7,%7,%7};\n"
                  : "=f"(d[0]), "=f"(d[1]), "=f"(d[2]), "=f"(d[3])
                  : "r"(a0), "r"(a1), "r"(b), "f"(0.0f));
+#else
+    // sm_86 has no e4m3 mma: the same 16 values widen to f16 (exact) and run the f16 m16n8k16 (a thread's four k values as
+    // two pairs, A and B alike, so the sums are the same dot; the fragment's rows and columns are unchanged)
+    const auto h2 = [](unsigned v) {
+        const __half2_raw h = __nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (v & 0xffffu), __NV_E4M3);
+        return (unsigned) h.x | ((unsigned) h.y << 16);
+    };
+    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%10,%10,%10};\n"
+                 : "=f"(d[0]), "=f"(d[1]), "=f"(d[2]), "=f"(d[3])
+                 : "r"(h2(a0)), "r"(h2(a1)), "r"(h2(a0 >> 16)), "r"(h2(a1 >> 16)), "r"(h2(b)), "r"(h2(b >> 16)), "f"(0.0f));
+#endif
 }
 #endif
 

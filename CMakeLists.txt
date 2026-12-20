@@ -28,7 +28,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/version-rtx40.txt")
   endif()
 endif()
 # The architectures the build holds device code for (include/basalt/build_archs.hpp): the engine refuses a card of
-# another one at start. cmake/target_arch.cmake rejects anything but 89, so this list is always "89" in practice.
+# another one at start. cmake/target_arch.cmake rejects anything but 86 or 89, so this list is always "86" or "89" in practice.
 string(REPLACE ";" "," _basalt_arch_list "${CMAKE_CUDA_ARCHITECTURES}")
 add_compile_definitions(BASALT_CUDA_ARCHS="${_basalt_arch_list}")
 # Nothing in any build of this tree has thread-block clusters (gdn_window.cu drops __cluster_dims__ in every compile pass).

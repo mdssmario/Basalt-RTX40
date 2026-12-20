@@ -47,7 +47,7 @@ void ck(const char* what) {
 
 size_t scale_off(int64_t rows, int64_t cols) { return ((size_t) rows * (size_t) cols + 15) & ~(size_t) 15; }
 
-#if BASALT_CUDA_CC >= 89
+#if BASALT_CUDA_CC >= 86
 __device__ __forceinline__ unsigned smem_addr(const void* p) { return (unsigned) __cvta_generic_to_shared(p); }
 __device__ __forceinline__ void ldsm4(unsigned& r0, unsigned& r1, unsigned& r2, unsigned& r3, unsigned addr) {
     asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];\n"
@@ -138,6 +138,17 @@ __device__ __forceinline__ void mma_mxfp8(float* c, const unsigned* a, unsigned 
         mma_mxfp8_ada<true>(c, a, b0, b1, ue((sa0 >> (KS * 8)) & 0xffu), ue((sa1 >> (KS * 8)) & 0xffu),
                             ue((sb0 >> (KS * 8)) & 0xffu), ue((sb1 >> (KS * 8)) & 0xffu));
     } else {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 890
+        // sm_86 has no e4m3 mma: widen both operands to f16 (exact) and run two m16n8k16 f16 products
+        const int lane = threadIdx.x & 31, tig = lane & 3;
+        const unsigned sa0 = __shfl_sync(0xffffffffu, sfa, lane & ~1);
+        const unsigned sa1 = __shfl_sync(0xffffffffu, sfa, (lane & ~1) | 1);
+        const unsigned sb0 = __shfl_sync(0xffffffffu, sfb, tig * 8);
+        const unsigned sb1 = __shfl_sync(0xffffffffu, sfb, tig * 8 + 4);
+        auto ue = [](unsigned u) -> float { return u ? __uint_as_float(u << 23) : 0.0f; };
+        mma_mxfp8_ada<false>(c, a, b0, b1, ue((sa0 >> (KS * 8)) & 0xffu), ue((sa1 >> (KS * 8)) & 0xffu),
+                             ue((sb0 >> (KS * 8)) & 0xffu), ue((sb1 >> (KS * 8)) & 0xffu));
+#else
         float f[4] = {0.f, 0.f, 0.f, 0.f};
         asm volatile("mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e4m3.f32 "
                      "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
@@ -157,6 +168,7 @@ __device__ __forceinline__ void mma_mxfp8(float* c, const unsigned* a, unsigned 
         c[1] += f[1] * (fa0 * fb1);
         c[2] += f[2] * (fa1 * fb0);
         c[3] += f[3] * (fa1 * fb1);
+#endif
     }
 #endif
 }

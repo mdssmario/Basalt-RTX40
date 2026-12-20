@@ -374,11 +374,27 @@ struct AdaArgs {
 
 #ifdef FP8_ADA_PASS
 // two E4M3 codes (the low 16 bits of x, the low byte the lower half) as f16x2 (exact)
+// below 8.9 (sm_86) there is no cvt.rn.f16x2.e4m3x2: one E4M3FN byte as exact f16 bits in software (0x7F / 0xFF as NaN)
+__device__ __forceinline__ unsigned e4m3_f16_sw(unsigned c) {
+    const unsigned s = (c & 0x80u) << 8, a = c & 0x7Fu;
+    if (a == 0u) return s;
+    if (a == 0x7Fu) return s | 0x7FFFu;
+    const unsigned e = a >> 3, m = a & 7u;
+    if (e == 0u) {   // subnormal m * 2^-9: normalise
+        const unsigned p = 31u - __clz(m);
+        return s | ((6u + p) << 10) | (((m << (3u - p)) & 7u) << 7);
+    }
+    return s | ((e + 8u) << 10) | (m << 7);
+}
 __device__ __forceinline__ unsigned e4m3x2_f16x2(unsigned x) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
     unsigned f;
     const unsigned short v = (unsigned short) x;
     asm("cvt.rn.f16x2.e4m3x2 %0, %1;" : "=r"(f) : "h"(v));
     return f;
+#else
+    return e4m3_f16_sw(x & 0xFFu) | (e4m3_f16_sw((x >> 8) & 0xFFu) << 16);
+#endif
 }
 // m16n8k16 f16 x f16 -> f32
 __device__ __forceinline__ void mma_f16(float (&c)[4], unsigned a0, unsigned a1, unsigned a2, unsigned a3, unsigned b0,

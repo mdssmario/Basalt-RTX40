@@ -291,7 +291,8 @@ DeviceInfo device_info(int ordinal) {
     // refused here rather than failing at its first kernel launch.
     if (!cuda_cc_is_ours(d.cc_major, d.cc_minor)) {
         throw CudaError("device " + d.name + " reports compute capability " + std::to_string(d.cc_major) + "." +
-                            std::to_string(d.cc_minor) + "; this fork needs an NVIDIA GPU of compute capability 8.9 (Ada)",
+                            std::to_string(d.cc_minor) + "; this build needs an NVIDIA GPU of compute capability " +
+                            basalt::core::cuda_cc_dotted(),
                         -1);
     }
     // and only for the architectures it was built for (build_archs.hpp): another one would run lower PTX with the
@@ -299,7 +300,7 @@ DeviceInfo device_info(int ordinal) {
     if (!basalt::build_has_arch(d.cc_major, d.cc_minor)) {
         throw CudaError("device " + d.name + " is sm_" + std::to_string(d.cc_major) + std::to_string(d.cc_minor) +
                             " and this build has device code for " + basalt::build_archs() +
-                            " only; this fork builds sm_89 (Ada) alone",
+                            " only; this fork builds one of sm_86 (Ampere) or sm_89 (Ada)",
                         -1);
     }
     return d;

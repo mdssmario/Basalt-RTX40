@@ -60,7 +60,7 @@ std::optional<int> select_gpus(CommonOptions& o, std::vector<GpuCard>& chosen_ca
                 const int i = choice.cards[(size_t) d];
                 choice.error = "gpu: " + bp::gpu_label(visible, i) + " is sm_" + std::to_string(major) + std::to_string(minor) +
                                " and this build has device code for " + basalt::build_archs() +
-                               " only; this fork builds sm_89 (Ada) alone - Blackwell cards are served by upstream";
+                               " only; this fork builds one of sm_86 (Ampere) or sm_89 (Ada) - Blackwell cards are served by upstream";
                 return false;
             }
         }
