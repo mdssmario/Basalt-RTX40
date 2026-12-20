@@ -6,6 +6,8 @@
 namespace basalt::kernels::wgemm::detail {
 namespace {
 constexpr int F = (int) Format::Nvfp4, CH = 256, ST = 4, MW = 1;
+// the wide kernels' stages: sm_86 (100 KiB of shared memory a SM) takes two, which fit two blocks a SM (the sums are the same)
+constexpr int STW = BASALT_CUDA_CC == 86 ? 2 : ST;
 }
 
 // the planning kernels: their rows and residency set a call's slices; every window runs the wide kernels below
@@ -24,19 +26,19 @@ const Kernel& nvfp4_swiglu() {
 // warps split a tile's columns; the same sums in the same order
 constexpr int RS_W = 128, MW_W = 2, RS_WG = 64;
 const Kernel& nvfp4_wide(int nt) {
-    static const Kernel k1 = make_kernel<F, RS_W, 1, CH, ST, 1, MW_W, 1, true>(),
-                        k2 = make_kernel<F, RS_W, 1, CH, ST, 2, MW_W, 1, true>(),
-                        k4 = make_kernel<F, RS_W, 1, CH, ST, 2, MW_W, 2, true>(),
-                        k8 = make_kernel<F, RS_W, 1, CH, ST, 4, MW_W, 2, true>();
+    static const Kernel k1 = make_kernel<F, RS_W, 1, CH, STW, 1, MW_W, 1, true>(),
+                        k2 = make_kernel<F, RS_W, 1, CH, STW, 2, MW_W, 1, true>(),
+                        k4 = make_kernel<F, RS_W, 1, CH, STW, 2, MW_W, 2, true>(),
+                        k8 = make_kernel<F, RS_W, 1, CH, STW, 4, MW_W, 2, true>();
     return nt > 4 ? k8 : nt > 2 ? k4 : nt > 1 ? k2 : k1;
 }
 
 // a SwiGLU pair: 64-row blocks of both matrices, each 128-row scale line read by two blocks
 const Kernel& nvfp4_swiglu_wide(int nt) {
-    static const Kernel k1 = make_kernel<F, RS_WG, 2, CH, ST, 1, MW_W, 1, true>(),
-                        k2 = make_kernel<F, RS_WG, 2, CH, ST, 2, MW_W, 1, true>(),
-                        k4 = make_kernel<F, RS_WG, 2, CH, ST, 2, MW_W, 2, true>(),
-                        k8 = make_kernel<F, RS_WG, 2, CH, ST, 4, MW_W, 2, true>();
+    static const Kernel k1 = make_kernel<F, RS_WG, 2, CH, STW, 1, MW_W, 1, true>(),
+                        k2 = make_kernel<F, RS_WG, 2, CH, STW, 2, MW_W, 1, true>(),
+                        k4 = make_kernel<F, RS_WG, 2, CH, STW, 2, MW_W, 2, true>(),
+                        k8 = make_kernel<F, RS_WG, 2, CH, STW, 4, MW_W, 2, true>();
     return nt > 4 ? k8 : nt > 2 ? k4 : nt > 1 ? k2 : k1;
 }
 

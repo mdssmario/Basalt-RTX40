@@ -376,15 +376,11 @@ struct AdaArgs {
 // two E4M3 codes (the low 16 bits of x, the low byte the lower half) as f16x2 (exact)
 // below 8.9 (sm_86) there is no cvt.rn.f16x2.e4m3x2: one E4M3FN byte as exact f16 bits in software (0x7F / 0xFF as NaN)
 __device__ __forceinline__ unsigned e4m3_f16_sw(unsigned c) {
-    const unsigned s = (c & 0x80u) << 8, a = c & 0x7Fu;
-    if (a == 0u) return s;
-    if (a == 0x7Fu) return s | 0x7FFFu;
-    const unsigned e = a >> 3, m = a & 7u;
-    if (e == 0u) {   // subnormal m * 2^-9: normalise
-        const unsigned p = 31u - __clz(m);
-        return s | ((6u + p) << 10) | (((m << (3u - p)) & 7u) << 7);
-    }
-    return s | ((e + 8u) << 10) | (m << 7);
+    // branch free: a normal is (a << 7) + (8 << 10); a subnormal m * 2^-9 shifts m up to 8..15 (lz = clz(m), 29..31)
+    const unsigned s = (c & 0x80u) << 8, a = c & 0x7Fu, m = a & 7u, lz = __clz(m);
+    const unsigned sub = ((36u - lz) << 10) + ((m << (lz - 28u)) << 7);
+    const unsigned r = a >= 8u ? (a << 7) + 0x2000u : sub;
+    return s | (a == 0u ? 0u : a == 0x7Fu ? 0x7FFFu : r);
 }
 __device__ __forceinline__ unsigned e4m3x2_f16x2(unsigned x) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890

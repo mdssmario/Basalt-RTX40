@@ -126,8 +126,7 @@ model::Result Session::draft_blocks(Session* const* ss, const int32_t* anchors, 
                                    d.tree_pairs);
                 cudaMemcpyAsync(ds.tree_h, ds.tree, sizeof(bk::DraftTree), cudaMemcpyDeviceToHost, ds.tree_stream);
                 cudaEventRecord(ds.tree_done, ds.tree_stream);
-                bk::candidate_path(d.lp, bk::kLogprobStride, dg.top_k, d.sel, w.pred, w.succ, dg.rank, ds.anchor, B - 1, ds.ids,
-                                   ds.conf, bk::CandidateDraw{}, s, nullptr, nullptr, d.pairs);
+                // draft_end reads the tree alone (tree_ready), so the path's ids and confidences are not computed or copied
                 cudaStreamWaitEvent(s, ds.tree_done, 0);
             } else {
                 // spec::dflash2::draft_path's two steps, the logprobs over the head's rows in place
@@ -135,9 +134,9 @@ model::Result Session::draft_blocks(Session* const* ss, const int32_t* anchors, 
                                  d.lp_scratch, s, m_.head().rows);
                 bk::candidate_path(d.lp, bk::kLogprobStride, dg.top_k, d.sel + (size_t) row * dg.rank, w.pred, w.succ, dg.rank,
                                    ds.anchor, kd[k], ds.ids, ds.conf, bk::CandidateDraw{}, s, nullptr, nullptr, d.pairs);
+                cudaMemcpyAsync(ds.ids_h, ds.ids, (size_t) kd[k] * 4, cudaMemcpyDeviceToHost, s);
+                cudaMemcpyAsync(ds.conf_h, ds.conf, (size_t) kd[k] * 4, cudaMemcpyDeviceToHost, s);
             }
-            cudaMemcpyAsync(ds.ids_h, ds.ids, (size_t) kd[k] * 4, cudaMemcpyDeviceToHost, s);
-            cudaMemcpyAsync(ds.conf_h, ds.conf, (size_t) kd[k] * 4, cudaMemcpyDeviceToHost, s);
             ds.pending = kd[k];
             if (count == 1) ds.tree_ready = true;
         }

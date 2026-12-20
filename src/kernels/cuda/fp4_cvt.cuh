@@ -30,15 +30,11 @@ __device__ __forceinline__ void e2m1x8_f16x2(uint32_t w, uint32_t (&d)[4]) {
 // the two halves of a word as two f16 pairs of E4M3 codes, exactly (read in place)
 // below 8.9 (sm_86) there is no cvt.rn.f16x2.e4m3x2: one E4M3FN byte as exact f16 bits in software (0x7F / 0xFF as NaN)
 __device__ __forceinline__ uint32_t e4m3_f16_sw(uint32_t c) {
-    const uint32_t s = (c & 0x80u) << 8, a = c & 0x7Fu;
-    if (a == 0u) return s;
-    if (a == 0x7Fu) return s | 0x7FFFu;
-    const uint32_t e = a >> 3, m = a & 7u;
-    if (e == 0u) {   // subnormal m * 2^-9: normalise
-        const uint32_t p = 31u - __clz(m);
-        return s | ((6u + p) << 10) | (((m << (3u - p)) & 7u) << 7);
-    }
-    return s | ((e + 8u) << 10) | (m << 7);
+    // branch free: a normal is (a << 7) + (8 << 10); a subnormal m * 2^-9 shifts m up to 8..15 (lz = clz(m), 29..31)
+    const uint32_t s = (c & 0x80u) << 8, a = c & 0x7Fu, m = a & 7u, lz = __clz(m);
+    const uint32_t sub = ((36u - lz) << 10) + ((m << (lz - 28u)) << 7);
+    const uint32_t r = a >= 8u ? (a << 7) + 0x2000u : sub;
+    return s | (a == 0u ? 0u : a == 0x7Fu ? 0x7FFFu : r);
 }
 __device__ __forceinline__ void e4m3x4_f16x2(uint32_t w, uint32_t& lo, uint32_t& hi) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
@@ -53,8 +49,13 @@ __device__ __forceinline__ void e4m3x4_f16x2(uint32_t w, uint32_t& lo, uint32_t&
 // The two E4M3 scale bytes of one raw NVFP4 block (db = the 16-bit pair, low byte = group 2b) as the FP16 pair
 // {s_2b, s_2b + 1}. E4M3 -> FP16 is exact, subnormals included.
 __device__ __forceinline__ __half2 nv4_scale_pair(uint32_t db) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 890
+    const uint32_t r = e4m3_f16_sw(db & 0xFFu) | (e4m3_f16_sw((db >> 8) & 0xFFu) << 16);   // sm_86: cuda_fp8's is a slow software loop
+    return *reinterpret_cast<const __half2*>(&r);
+#else
     const __half2_raw hr = __nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) db, __NV_E4M3);
     return *reinterpret_cast<const __half2*>(&hr);   // the codes convert to their true E2M1 values: the scale stays raw
+#endif
 }
 
 }  // namespace basalt::kernels

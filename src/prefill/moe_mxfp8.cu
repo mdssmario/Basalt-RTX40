@@ -68,20 +68,30 @@ __device__ __forceinline__ int swa(int rr, int lb) { return rr * kBK + (lb ^ ((r
 // thread's E4M3 bytes become f16 (exactly: every E4M3 value is an f16), the fragment's first and second 16 bytes are
 // two m16n8k16 products into fp32 (A and B take the same order of K, so the sums are the block's dot), and the rows'
 // and columns' UE8M0 scales, powers of two, multiply the block's sum into the accumulator.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 890
+// sm_86: one E4M3FN byte as exact f16 bits, branch free (0x7F / 0xFF as NaN); cuda_fp8's conversion is a slow software loop
+// there. A normal is (a << 7) + (8 << 10); a subnormal m * 2^-9 shifts m up to 8..15 (lz = clz(m), 29..31).
+__device__ __forceinline__ unsigned e4m3_f16_sw(unsigned c) {
+    const unsigned s = (c & 0x80u) << 8, a = c & 0x7Fu, m = a & 7u, lz = __clz(m);
+    const unsigned sub = ((36u - lz) << 10) + ((m << (lz - 28u)) << 7);
+    const unsigned r = a >= 8u ? (a << 7) + 0x2000u : sub;
+    return s | (a == 0u ? 0u : a == 0x7Fu ? 0x7FFFu : r);
+}
+__device__ __forceinline__ unsigned e4m3x2_h2(unsigned v) { return e4m3_f16_sw(v & 0xFFu) | (e4m3_f16_sw((v >> 8) & 0xFFu) << 16); }
+#else
 __device__ __forceinline__ unsigned e4m3x2_h2(unsigned v) {
     const __half2_raw h = __nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (v & 0xffffu), __NV_E4M3);
     return (unsigned) h.x | ((unsigned) h.y << 16);
 }
-// E2M1 code in bits 5..2 of the low two bytes of v (as the block-scaled MMA reads it) -> two f16 values.
-__device__ __forceinline__ float e2m1_f(unsigned c) {
-    const float m = (c & 1u) ? 1.5f : 1.0f;
-    const unsigned e = (c >> 1) & 3u;
-    const float v = e ? m * (float) (1u << (e - 1)) : ((c & 1u) ? 0.5f : 0.0f);
-    return (c & 8u) ? -v : v;
-}
+#endif
+// E2M1 code in bits 5..2 of the low two bytes of v (as the block-scaled MMA reads it) -> two f16 values, branch free: the
+// magnitudes' f16 high bytes (0, .5, 1, 1.5, 2, 3, 4, 6: 0x00 0x38 0x3c 0x3e 0x40 0x42 0x44 0x46, low bytes zero) from a
+// byte permute, spread to the halves' high bytes (selector 0x5040), the signs (bits 5 and 13) to bits 15 and 31.
 __device__ __forceinline__ unsigned e2m1x2_h2(unsigned v) {
-    const __half ha = __float2half_rn(e2m1_f((v >> 2) & 0xFu)), hb = __float2half_rn(e2m1_f((v >> 10) & 0xFu));
-    return (unsigned) __half_as_ushort(ha) | ((unsigned) __half_as_ushort(hb) << 16);
+    unsigned mag, h;
+    asm("prmt.b32 %0, %1, %2, %3;" : "=r"(mag) : "r"(0x3e3c3800u), "r"(0x46444240u), "r"(((v >> 2) & 7u) | (((v >> 10) & 7u) << 4)));
+    asm("prmt.b32 %0, %1, %2, %3;" : "=r"(h) : "r"(0u), "r"(mag), "r"(0x5040u));
+    return h | ((v << 10) & 0x8000u) | ((v << 18) & 0x80000000u);
 }
 __device__ __forceinline__ void mma_f16(float (&c)[4], unsigned a0, unsigned a1, unsigned a2, unsigned a3, unsigned b0,
                                         unsigned b1) {
@@ -95,17 +105,34 @@ __device__ __forceinline__ void mma_f16(float (&c)[4], unsigned a0, unsigned a1,
     if (u == 255u) u = 0u;
     return u ? __uint_as_float(u << 23) : __uint_as_float(0x00400000u);
 }
-template <bool BF4 = false>
-__device__ __forceinline__ void mma_mxfp8_ada(float* c, const unsigned* a, unsigned b0, unsigned b1, float sa0, float sa1,
-                                              float sb0, float sb1) {
-    auto bcv = [](unsigned v) { if constexpr (BF4) return e2m1x2_h2(v); else return e4m3x2_h2(v); };
+// the A fragment's four words (E4M3) and the B fragment's two (E4M3, or E2M1 under BF4) as f16 pairs, in mma_mxfp8_ada_h's
+// order, so a caller converts each fragment once for all the products that use it
+__device__ __forceinline__ void ada_a_h2(const unsigned* a, unsigned (&h)[8]) {
+    h[0] = e4m3x2_h2(a[0]), h[1] = e4m3x2_h2(a[1]), h[2] = e4m3x2_h2(a[0] >> 16), h[3] = e4m3x2_h2(a[1] >> 16);
+    h[4] = e4m3x2_h2(a[2]), h[5] = e4m3x2_h2(a[3]), h[6] = e4m3x2_h2(a[2] >> 16), h[7] = e4m3x2_h2(a[3] >> 16);
+}
+template <bool BF4>
+__device__ __forceinline__ void ada_b_h2(unsigned b0, unsigned b1, unsigned (&h)[4]) {
+    if constexpr (BF4) h[0] = e2m1x2_h2(b0), h[1] = e2m1x2_h2(b0 >> 16), h[2] = e2m1x2_h2(b1), h[3] = e2m1x2_h2(b1 >> 16);
+    else h[0] = e4m3x2_h2(b0), h[1] = e4m3x2_h2(b0 >> 16), h[2] = e4m3x2_h2(b1), h[3] = e4m3x2_h2(b1 >> 16);
+}
+__device__ __forceinline__ void mma_mxfp8_ada_h(float* c, const unsigned (&ah)[8], const unsigned (&bh)[4], float sa0, float sa1,
+                                                float sb0, float sb1) {
     float p[4] = {0.f, 0.f, 0.f, 0.f};
-    mma_f16(p, e4m3x2_h2(a[0]), e4m3x2_h2(a[1]), e4m3x2_h2(a[0] >> 16), e4m3x2_h2(a[1] >> 16), bcv(b0), bcv(b0 >> 16));
-    mma_f16(p, e4m3x2_h2(a[2]), e4m3x2_h2(a[3]), e4m3x2_h2(a[2] >> 16), e4m3x2_h2(a[3] >> 16), bcv(b1), bcv(b1 >> 16));
+    mma_f16(p, ah[0], ah[1], ah[2], ah[3], bh[0], bh[1]);
+    mma_f16(p, ah[4], ah[5], ah[6], ah[7], bh[2], bh[3]);
     c[0] = fmaf(p[0], sa0 * sb0, c[0]);
     c[1] = fmaf(p[1], sa0 * sb1, c[1]);
     c[2] = fmaf(p[2], sa1 * sb0, c[2]);
     c[3] = fmaf(p[3], sa1 * sb1, c[3]);
+}
+template <bool BF4 = false>
+__device__ __forceinline__ void mma_mxfp8_ada(float* c, const unsigned* a, unsigned b0, unsigned b1, float sa0, float sa1,
+                                              float sb0, float sb1) {
+    unsigned ah[8], bh[4];
+    ada_a_h2(a, ah);
+    ada_b_h2<BF4>(b0, b1, bh);
+    mma_mxfp8_ada_h(c, ah, bh, sa0, sa1, sb0, sb1);
 }
 
 // B's type: E4M3, or E2M1 (a code in bits 5..2 of each byte, the rest zero).
@@ -487,6 +514,11 @@ __global__ __launch_bounds__(kThreads, 1) void gemm_kernel(const GemmArgs a) {
                 for (int mt = 0; mt < 4; ++mt)
                     ldsm4(af[mt][0], af[mt][1], af[mt][2], af[mt][3],
                           smem_addr(as + swa(warp_m * 64 + mt * 16 + a_row, KS * 32 + a_col)));
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 1000
+                unsigned ah[4][8];   // each A fragment widened to f16 once, for the four weight fragments that use it
+#pragma unroll
+                for (int mt = 0; mt < 4; ++mt) ada_a_h2(af[mt], ah[mt]);
+#endif
 #pragma unroll
                 for (int r = 0; r < 4; ++r) {
                     unsigned b0, b1;
@@ -503,10 +535,12 @@ __global__ __launch_bounds__(kThreads, 1) void gemm_kernel(const GemmArgs a) {
                     }
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 1000
                     const float sb0 = ue8m0_f(sb_w[r][0] >> (8 * KS)), sb1 = ue8m0_f(sb_w[r][1] >> (8 * KS));
+                    unsigned bh[4];   // the weight fragment widened once, for the four token fragments
+                    ada_b_h2<W4>(b0, b1, bh);
 #pragma unroll
                     for (int mt = 0; mt < 4; ++mt)
-                        mma_mxfp8_ada<W4>(acc[mt][r], af[mt], b0, b1, ue8m0_f(sa_w[mt][0] >> (8 * KS)),
-                                          ue8m0_f(sa_w[mt][1] >> (8 * KS)), sb0, sb1);
+                        mma_mxfp8_ada_h(acc[mt][r], ah[mt], bh, ue8m0_f(sa_w[mt][0] >> (8 * KS)),
+                                        ue8m0_f(sa_w[mt][1] >> (8 * KS)), sb0, sb1);
 #elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
 #pragma unroll
                     for (int mt = 0; mt < 4; ++mt) mma_mxfp8<KS, W4>(acc[mt][r], af[mt], b0, b1, sfa[mt], sfb[r]);

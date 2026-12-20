@@ -407,7 +407,11 @@ __global__ void __launch_bounds__(Cfg<F, RS, NM, CH, ST>::kThreads * CS / MW, 1)
                             s0 = ss[(r0l & 31) * C::kScalePiece + (r0l >> 5) * 4 + c];
                             s1 = ss[(r1l & 31) * C::kScalePiece + (r1l >> 5) * 4 + c];
                         }
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 890   // sm_86: the software conversion, once a byte, in both halves
+                        const unsigned sc0 = e4m3_to_bf16_sw(s0) * 0x10001u, sc1 = e4m3_to_bf16_sw(s1) * 0x10001u;
+#else
                         const unsigned sc0 = e4m3x2_bf16x2(s0 | (s0 << 8)), sc1 = e4m3x2_bf16x2(s1 | (s1 << 8));
+#endif
                         unsigned h0[8], h1[8];
                         e2m1x8_bf16x2_scaled(w0.x, sc0, *reinterpret_cast<unsigned(*)[4]>(h0));
                         e2m1x8_bf16x2_scaled(w0.y, sc0, *reinterpret_cast<unsigned(*)[4]>(h0 + 4));
