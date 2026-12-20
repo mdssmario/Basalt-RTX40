@@ -122,6 +122,7 @@ bool Shared::init(const MuseGlimmerModel& m, int rows, bool main, std::string& e
 Session::~Session() {
     if (stream_) cudaStreamSynchronize(stream_);
     split_sync();
+    if (ds_) ds_->draft_graph = core::CapturedGraph{};
     graphs_.clear();
     split_graphs_.clear();
     for (void* p : bufs_) cudaFree(p);

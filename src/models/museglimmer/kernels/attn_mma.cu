@@ -254,14 +254,24 @@ __global__ void __launch_bounds__(Cfg<RG, kKeys>::kThreads, 1) attn_mma_kernel(M
             __half2 o2[4];
             if constexpr (KF == (int) KvType::F8) {
 #pragma unroll
-                for (int k = 0; k < 4; ++k) o2[k] = __half2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (w[k >> 1] >> (16 * (k & 1))), __NV_E4M3));
-            } else {
-                const float sc = __half2float(reinterpret_cast<const __half*>(raw + C::kRawCodes)[r * (HD / kKvGroup) + (8 * c) / kKvGroup]);
-#pragma unroll
                 for (int k = 0; k < 4; ++k) {
-                    const unsigned u = w[k >> 1] >> (16 * (k & 1));
-                    o2[k] = __floats2half2_rn((float) (int8_t) (u & 0xffu) * sc, (float) (int8_t) ((u >> 8) & 0xffu) * sc);
+                    const unsigned x = w[k >> 1] >> (16 * (k & 1));
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
+                    o2[k] = __half2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) x, __NV_E4M3));
+#else
+                    const unsigned p = kv4_e4m3_f16_bits(x & 0xFFu) | (kv4_e4m3_f16_bits((x >> 8) & 0xFFu) << 16);
+                    o2[k] = *reinterpret_cast<const __half2*>(&p);
+#endif
                 }
+            } else {
+                const __half sc = reinterpret_cast<const __half*>(raw + C::kRawCodes)[r * (HD / kKvGroup) + (8 * c) / kKvGroup];
+                const __half2 sc2 = __half2(sc, sc), bias = __half2(__ushort_as_half(0x6480), __ushort_as_half(0x6480));
+                const unsigned u0 = w2.x ^ 0x80808080u, u1 = w2.y ^ 0x80808080u;
+                const unsigned q[4] = {__byte_perm(u0, 0x64646464u, 0x5140), __byte_perm(u0, 0x64646464u, 0x7362),
+                                       __byte_perm(u1, 0x64646464u, 0x5140), __byte_perm(u1, 0x64646464u, 0x7362)};
+#pragma unroll
+                for (int k = 0; k < 4; ++k)
+                    o2[k] = __hmul2(__hsub2(*reinterpret_cast<const __half2*>(&q[k]), bias), sc2);
             }
             *reinterpret_cast<uint4*>(kt + r * C::kLd + 8 * c) = *reinterpret_cast<const uint4*>(o2);
         }
@@ -272,13 +282,19 @@ __global__ void __launch_bounds__(Cfg<RG, kKeys>::kThreads, 1) attn_mma_kernel(M
     const auto conv2 = [&](const uint8_t* raw, int r0, int d0, int r1, int d1) -> unsigned {
         const unsigned u0 = raw[r0 * R::kRow + d0], u1 = raw[r1 * R::kRow + d1];
         if constexpr (KF == (int) KvType::F8) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
             const __half2 h2 = __half2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (u0 | (u1 << 8)), __NV_E4M3));
             return *reinterpret_cast<const unsigned*>(&h2);
+#else
+            return kv4_e4m3_f16_bits(u0) | (kv4_e4m3_f16_bits(u1) << 16);
+#endif
         } else {
             const __half* sc = reinterpret_cast<const __half*>(raw + R::kCodes);
-            const float s0 = __half2float(sc[r0 * (HD / kKvGroup) + d0 / kKvGroup]);
-            const float s1 = __half2float(sc[r1 * (HD / kKvGroup) + d1 / kKvGroup]);
-            return pack_h2((float) (int8_t) u0 * s0, (float) (int8_t) u1 * s1);
+            const __half2 s2 = __halves2half2(sc[r0 * (HD / kKvGroup) + d0 / kKvGroup], sc[r1 * (HD / kKvGroup) + d1 / kKvGroup]);
+            const __half2 bias = __half2(__ushort_as_half(0x6480), __ushort_as_half(0x6480));
+            const unsigned q = (0x6400u | (u0 ^ 0x80u)) | ((0x6400u | (u1 ^ 0x80u)) << 16);
+            const __half2 v = __hmul2(__hsub2(*reinterpret_cast<const __half2*>(&q), bias), s2);
+            return *reinterpret_cast<const unsigned*>(&v);
         }
     };
 

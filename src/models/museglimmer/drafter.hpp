@@ -14,6 +14,7 @@
 // each row's best candidates picks the drafts, each with its chance. The model checks every draft: drafts change only the speed.
 #pragma once
 
+#include "basalt/core/graph.hpp"
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/kernels/gqa_attn.hpp"
 #include "basalt/kernels/logprobs.hpp"
@@ -103,7 +104,11 @@ struct DraftState {
     int tree_offered = 0;            ///< the nodes after the root that draft_end offered
     cudaStream_t tree_stream = nullptr;   ///< the tree's walk beside the path's
     cudaEvent_t tree_go = nullptr, tree_done = nullptr;
+    /// Solo (count == 1, from == 0) draft_blocks CUDA graph: captures the single-stream kernel body (pos via d.bpos).
+    core::CapturedGraph draft_graph;
+    bool draft_graph_direct = false;
     ~DraftState() {
+        draft_graph = core::CapturedGraph{};
         if (tree_go) cudaEventDestroy(tree_go);
         if (tree_done) cudaEventDestroy(tree_done);
         if (tree_stream) cudaStreamDestroy(tree_stream);

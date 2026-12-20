@@ -509,16 +509,40 @@ __global__ __launch_bounds__(kThreads, 1) void gemm_kernel(const GemmArgs a) {
 #endif
 
             auto step = [&]<int KS>() {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 1000
+                // < 10.0: outer mt keeps only one A fragment's 8 widened f16 pairs live (eliminates ah[4][8] spills)
+#pragma unroll
+                for (int mt = 0; mt < 4; ++mt) {
+                    unsigned afv[4], ah[8];
+                    ldsm4(afv[0], afv[1], afv[2], afv[3],
+                          smem_addr(as + swa(warp_m * 64 + mt * 16 + a_row, KS * 32 + a_col)));
+                    ada_a_h2(afv, ah);
+                    const float sa0 = ue8m0_f(sa_w[mt][0] >> (8 * KS)), sa1 = ue8m0_f(sa_w[mt][1] >> (8 * KS));
+#pragma unroll
+                    for (int r = 0; r < 4; ++r) {
+                        unsigned b0, b1, bh[4];
+                        if constexpr (W4) {   // bytes 4t..4t+3 of block KS's pairs (from a 4-byte-aligned row: funnel two words)
+                            constexpr int kOff = (KS * kB4Block + 1) & 3;
+                            const uint32_t* w = reinterpret_cast<const uint32_t*>(bp[r] + KS * kB4Block + 1 - kOff + 4 * tig);
+                            const uint32_t x = kOff ? __funnelshift_r(w[0], w[1], 8 * kOff) : w[0];
+                            b0 = (x & 0x0F0F0F0Fu) << 2;   // E2M1 codes where the MMA reads them: bits 5..2
+                            b1 = (x >> 2) & 0x3C3C3C3Cu;
+                        } else {
+                            const uint8_t* q = bp[r] + KS * 32;
+                            b0 = *reinterpret_cast<const uint32_t*>(q + 4 * tig);
+                            b1 = *reinterpret_cast<const uint32_t*>(q + 16 + 4 * tig);
+                        }
+                        ada_b_h2<W4>(b0, b1, bh);
+                        mma_mxfp8_ada_h(acc[mt][r], ah, bh, sa0, sa1,
+                                        ue8m0_f(sb_w[r][0] >> (8 * KS)), ue8m0_f(sb_w[r][1] >> (8 * KS)));
+                    }
+                }
+#else
                 unsigned af[4][4];
 #pragma unroll
                 for (int mt = 0; mt < 4; ++mt)
                     ldsm4(af[mt][0], af[mt][1], af[mt][2], af[mt][3],
                           smem_addr(as + swa(warp_m * 64 + mt * 16 + a_row, KS * 32 + a_col)));
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 1000
-                unsigned ah[4][8];   // each A fragment widened to f16 once, for the four weight fragments that use it
-#pragma unroll
-                for (int mt = 0; mt < 4; ++mt) ada_a_h2(af[mt], ah[mt]);
-#endif
 #pragma unroll
                 for (int r = 0; r < 4; ++r) {
                     unsigned b0, b1;
@@ -533,19 +557,10 @@ __global__ __launch_bounds__(kThreads, 1) void gemm_kernel(const GemmArgs a) {
                         b0 = *reinterpret_cast<const uint32_t*>(q + 4 * tig);
                         b1 = *reinterpret_cast<const uint32_t*>(q + 16 + 4 * tig);
                     }
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 1000
-                    const float sb0 = ue8m0_f(sb_w[r][0] >> (8 * KS)), sb1 = ue8m0_f(sb_w[r][1] >> (8 * KS));
-                    unsigned bh[4];   // the weight fragment widened once, for the four token fragments
-                    ada_b_h2<W4>(b0, b1, bh);
-#pragma unroll
-                    for (int mt = 0; mt < 4; ++mt)
-                        mma_mxfp8_ada_h(acc[mt][r], ah[mt], bh, ue8m0_f(sa_w[mt][0] >> (8 * KS)),
-                                        ue8m0_f(sa_w[mt][1] >> (8 * KS)), sb0, sb1);
-#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
 #pragma unroll
                     for (int mt = 0; mt < 4; ++mt) mma_mxfp8<KS, W4>(acc[mt][r], af[mt], b0, b1, sfa[mt], sfb[r]);
-#endif
                 }
+#endif
             };
             step.template operator()<0>();
             step.template operator()<1>();
