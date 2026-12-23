@@ -62,18 +62,24 @@ __device__ __forceinline__ void mma16816(float* c, const unsigned* a, uint32_t b
         : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
 }
 
-__device__ __forceinline__ uint32_t e2m1_f16_bits(uint32_t q) {
-    const uint32_t s = (q & 8u) << 12;
-    const uint32_t m = q & 7u;
-    const uint32_t mag = (m == 0u) ? 0u : (m == 1u ? 0x3800u : (0x3800u + (m << 9)));
-    return s | mag;
+__device__ __forceinline__ uint32_t e4m3_f16_sw(uint32_t c) {
+    // branch free: a normal is (a << 7) + (8 << 10); a subnormal m * 2^-9 shifts m up to 8..15 (lz = clz(m), 29..31)
+    const uint32_t s = (c & 0x80u) << 8, a = c & 0x7Fu, m = a & 7u, lz = __clz(m);
+    const uint32_t sub = ((36u - lz) << 10) + ((m << (lz - 28u)) << 7);
+    const uint32_t r = a >= 8u ? (a << 7) + 0x2000u : sub;
+    return s | (a == 0u ? 0u : a == 0x7Fu ? 0x7FFFu : r);
 }
 
 __device__ __forceinline__ uint32_t ue4m3_f16x2(uint32_t x) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
     uint32_t d;
     asm("{ .reg .b32 r, z; .reg .b16 t; prmt.b32 r, %1, 0, 0x4400; cvt.u16.u32 t, r; cvt.rn.f16x2.e4m3x2 %0, t;"
         " and.b32 %0, %0, 0x7FFF7FFF; mov.b32 z, 0; max.f16x2 %0, %0, z; }" : "=r"(d) : "r"(x));
     return d;
+#else
+    const uint32_t h = e4m3_f16_sw(x & 0x7Fu);   // magnitude only: bit 7 ignored, 0x7F (NaN) as 0
+    return (h == 0x7FFFu ? 0u : h) * 0x10001u;
+#endif
 }
 
 __device__ __forceinline__ uint32_t hmul2_u(uint32_t a, uint32_t b) {
@@ -364,9 +370,11 @@ __global__ __launch_bounds__(kAdaThreads, 2) void ada_gemm_kernel(const AdaGemmA
                                 smem_addr(as + swa_ada(warp_m * 64 + mt * 16 + a_row, sb * 32 + a_col)));
 #pragma unroll
                 for (int r = 0; r < 4; ++r) {
-                    const uint16_t raw = *reinterpret_cast<const uint16_t*>(bp[r] + sb * 8 + tig * 2);
-                    const uint32_t w_lo = e2m1_f16_bits(raw & 0xFu) | (e2m1_f16_bits((raw >> 8) & 0xFu) << 16);
-                    const uint32_t w_hi = e2m1_f16_bits((raw >> 4) & 0xFu) | (e2m1_f16_bits((raw >> 12) & 0xFu) << 16);
+                    const uint32_t raw = *reinterpret_cast<const uint16_t*>(bp[r] + sb * 8 + tig * 2);
+                    const uint32_t w_lo = __byte_perm(0x3E3C3800u, 0x46444240u, (raw & 0x0707u) << 4) |
+                                          ((raw & 0x0008u) << 12) | ((raw & 0x0800u) << 20);
+                    const uint32_t w_hi = __byte_perm(0x3E3C3800u, 0x46444240u, raw & 0x7070u) |
+                                          ((raw & 0x0080u) << 8) | ((raw & 0x8000u) << 16);
                     const uint32_t b0 = hmul2_u(w_lo, s2[r][sb]);
                     const uint32_t b1 = hmul2_u(w_hi, s2[r][sb]);
 #pragma unroll
