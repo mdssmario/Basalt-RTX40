@@ -206,8 +206,8 @@ std::string arch_name(const GpuCard& c) { return "sm_" + std::to_string(c.cc_maj
 // one rule. Ada fork: 8.9 is the only capability this tree builds; Blackwell cards are served by upstream.
 // Whether this build holds device code for a card is still checked at start (build_archs.hpp).
 bool gpu_main_supported(const GpuCard& c) {
-    // 8.9 is the Ada port every kernel has a form for; cc 0 is the no-probe fallback
-    return c.cc_major == 0 || (c.cc_major == 8 && c.cc_minor == 9);
+    // this build's capability (8.6 or 8.9, BASALT_CUDA_CC) is the one every kernel has a form for; cc 0 is the no-probe fallback
+    return c.cc_major == 0 || core::cuda_cc_is_ours(c.cc_major, c.cc_minor);
 }
 // Every architecture a main card takes is also a second card here: this build's kernels all have an 8.9 form.
 bool gpu_peer_supported(const GpuCard& c) { return gpu_main_supported(c); }
@@ -252,7 +252,8 @@ GpuChoice choose_gpus(const GpuSpec& spec, GpuMode mode, const std::string& shar
     // the main card runs the model's own kernels: sm_89 (the Ada port gives every kernel an 8.9 form)
     if (known && !gpu_main_supported(visible[(size_t) c.cards[0]]))
         return refuse("gpu " + shown + ": " + gpu_label(visible, c.cards[0]) + " is " + arch_name(visible[(size_t) c.cards[0]]) +
-                      "; this fork builds for sm_89 (Ada); Blackwell cards are served by upstream");
+                      "; this fork builds for " + (core::kCudaCC == 89 ? std::string("sm_89 (Ada)") : core::cuda_cc_name()) +
+                      "; Blackwell cards are served by upstream");
     // what the settings say about the number of cards
     const size_t count = c.cards.size();
     const std::string mode_text = gpu_mode_name(mode);

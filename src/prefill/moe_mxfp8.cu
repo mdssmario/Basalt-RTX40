@@ -56,7 +56,7 @@ void ck(const char* what) {
     }
 }
 
-#if BASALT_CUDA_CC >= 89
+#if BASALT_CUDA_CC >= 86
 __device__ __forceinline__ unsigned smem_addr(const void* p) { return (unsigned) __cvta_generic_to_shared(p); }
 __device__ __forceinline__ void ldsm4(unsigned& r0, unsigned& r1, unsigned& r2, unsigned& r3, unsigned addr) {
     asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];\n"

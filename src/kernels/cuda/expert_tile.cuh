@@ -103,19 +103,41 @@ __device__ __forceinline__ void e2m1x8_f16x2(uint32_t w, uint32_t (&d)[4]) {
 #endif
 }
 // the two halves of a word as two f16 pairs of E4M3 codes, exactly (read in place)
+// below 8.9 (sm_86) there is no cvt.rn.f16x2.e4m3x2: one E4M3FN byte as exact f16 bits in software (0x7F / 0xFF as NaN)
+__device__ __forceinline__ uint32_t e4m3_f16_sw(uint32_t c) {
+    const uint32_t s = (c & 0x80u) << 8, a = c & 0x7Fu;
+    if (a == 0u) return s;
+    if (a == 0x7Fu) return s | 0x7FFFu;
+    const uint32_t e = a >> 3, m = a & 7u;
+    if (e == 0u) {   // subnormal m * 2^-9: normalise
+        const uint32_t p = 31u - __clz(m);
+        return s | ((6u + p) << 10) | (((m << (3u - p)) & 7u) << 7);
+    }
+    return s | ((e + 8u) << 10) | (m << 7);
+}
 __device__ __forceinline__ void e4m3x4_f16x2(uint32_t w, uint32_t& lo, uint32_t& hi) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
     asm("{ .reg .b16 h0, h1; mov.b32 {h0, h1}, %2; cvt.rn.f16x2.e4m3x2 %0, h0; cvt.rn.f16x2.e4m3x2 %1, h1; }"
         : "=r"(lo), "=r"(hi) : "r"(w));
+#else
+    lo = e4m3_f16_sw(w & 0xFFu) | (e4m3_f16_sw((w >> 8) & 0xFFu) << 16);
+    hi = e4m3_f16_sw((w >> 16) & 0xFFu) | (e4m3_f16_sw(w >> 24) << 16);
+#endif
 }
 // NVFP4's UE4M3 sub-block scale, whole, in both halves of an f16 pair (bit 7 ignored, 0x7F as 0): the value the other
 // NVFP4 kernels use (ggml halves it and doubles the codes)
 // Branch free: the byte converts in both halves, its magnitude kept (bit 7 is E4M3's sign), and 0x7F's NaN becomes 0 in
 // the max with 0 (max takes the other operand of a NaN).
 __device__ __forceinline__ uint32_t ue4m3_f16x2(uint32_t x) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
     uint32_t d;
     asm("{ .reg .b32 r, z; .reg .b16 t; prmt.b32 r, %1, 0, 0x4400; cvt.u16.u32 t, r; cvt.rn.f16x2.e4m3x2 %0, t;"
         " and.b32 %0, %0, 0x7FFF7FFF; mov.b32 z, 0; max.f16x2 %0, %0, z; }" : "=r"(d) : "r"(x));
     return d;
+#else
+    const uint32_t h = e4m3_f16_sw(x & 0x7Fu);   // magnitude only: bit 7 ignored, 0x7F (NaN) as 0
+    return (h == 0x7FFFu ? 0u : h) * 0x10001u;
+#endif
 }
 // MXFP8's UE8M0 block scale (0xFF as 0, 0 as 2^-127)
 __device__ __forceinline__ float ue8m0_f32(uint32_t u) {
