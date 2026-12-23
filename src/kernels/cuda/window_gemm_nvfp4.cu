@@ -6,6 +6,8 @@
 namespace basalt::kernels::wgemm::detail {
 namespace {
 constexpr int F = (int) Format::Nvfp4, CH = 256, ST = 4, MW = 1;
+// the wide kernels' stages: sm_86 (100 KiB of shared memory a SM) takes two, which fit two blocks a SM (the sums are the same)
+constexpr int STW = BASALT_CUDA_CC == 86 ? 2 : ST;
 }
 
 // the planning kernels: their rows and residency set a call's slices; every window runs the wide kernels below
@@ -23,10 +25,10 @@ const Kernel& nvfp4_swiglu() {
 // 32 columns. Wider windows use two warps per row tile. Each sum keeps its original K order.
 constexpr int RS_W = 128, MW_W = 2, RS_WG = 64;
 const Kernel& nvfp4_wide(int nt) {
-    static const Kernel k1 = make_kernel<F, RS_W, 1, CH, ST, 1, MW_W, 1, true>(),
-                        k2 = make_kernel<F, RS_W, 1, CH, ST, 2, MW_W, 1, true>(),
-                        k4 = make_kernel<F, RS_W, 1, CH, ST, 4, MW_W, 1, true>(),
-                        k8 = make_kernel<F, RS_W, 1, CH, ST, 4, MW_W, 2, true>();
+    static const Kernel k1 = make_kernel<F, RS_W, 1, CH, STW, 1, MW_W, 1, true>(),
+                        k2 = make_kernel<F, RS_W, 1, CH, STW, 2, MW_W, 1, true>(),
+                        k4 = make_kernel<F, RS_W, 1, CH, STW, 4, MW_W, 1, true>(),
+                        k8 = make_kernel<F, RS_W, 1, CH, STW, 4, MW_W, 2, true>();
     return nt > 4 ? k8 : nt > 2 ? k4 : nt > 1 ? k2 : k1;
 }
 
@@ -35,7 +37,7 @@ const Kernel& nvfp4_wide(int nt) {
 // Short windows through 8 columns split the line across two 64-row blocks.
 const Kernel& nvfp4_swiglu_wide(int nt) {
     constexpr int pair_tiles = 4, pair_stages = 2;
-    static const Kernel k1 = make_kernel<F, RS_WG, 2, CH, ST, 1, MW_W, 1, true>(),
+    static const Kernel k1 = make_kernel<F, RS_WG, 2, CH, STW, 1, MW_W, 1, true>(),
                         k2 = make_kernel<F, RS_W, 2, CH, pair_stages, 2, pair_tiles, 1, true>(),
                         k4 = make_kernel<F, RS_W, 2, CH, pair_stages, 4, 2, 1, true>(),
                         k8 = make_kernel<F, RS_W, 2, CH, pair_stages, 4, pair_tiles, 2, true>();

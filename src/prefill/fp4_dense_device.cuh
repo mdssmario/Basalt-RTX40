@@ -573,27 +573,47 @@ __device__ __forceinline__ unsigned e2m1x4_e4m3(unsigned w) {
 }
 // two UE4M3 scale bytes (the low 16 bits of v) as floats (exact), the low byte in x
 __device__ __forceinline__ float2 ue4m3x2_float2(unsigned v) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
     const __half2_raw h = __nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) v, __NV_E4M3);
     return __half22float2(*reinterpret_cast<const __half2*>(&h));
+#else
+    // sm_86: cuda_fp8's conversion is a software loop.  A byte as its float, branch free and exact: a normal (e = 1..15) is
+    // ((e + 120) << 23) | (m << 20), a subnormal m * 2^-9, 0x7F the NaN the half conversion makes (0x7fffe000), bit 7 the sign
+    const auto f = [](unsigned c) {
+        const unsigned e = (c >> 3) & 15u, m = c & 7u;
+        const unsigned bits = (c & 0x7fu) == 0x7fu ? 0x7fffe000u
+                              : e ? ((e + 120u) << 23) | (m << 20) : __float_as_uint((float) m * 0.001953125f);
+        return __uint_as_float(bits | ((c & 0x80u) << 24));
+    };
+    return make_float2(f(v & 0xffu), f((v >> 8) & 0xffu));
+#endif
 }
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
 // d = A (16 tokens x 16 values, E4M3) * B (16 values x 8 weight rows, E4M3), from a zero accumulator
 __device__ __forceinline__ void mma_e4m3(float* d, unsigned a0, unsigned a1, unsigned b) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
     asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.e4m3.e4m3.f32 {%0,%1,%2,%3}, {%4,%5}, {%6}, {%7,%7,%7,%7};\n"
                  : "=f"(d[0]), "=f"(d[1]), "=f"(d[2]), "=f"(d[3])
                  : "r"(a0), "r"(a1), "r"(b), "f"(0.0f));
+}
 #else
-    // sm_86 has no e4m3 mma: the same 16 values widen to f16 (exact) and run the f16 m16n8k16 (a thread's four k values as
-    // two pairs, A and B alike, so the sums are the same dot; the fragment's rows and columns are unchanged)
-    const auto h2 = [](unsigned v) {
-        const __half2_raw h = __nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (v & 0xffffu), __NV_E4M3);
-        return (unsigned) h.x | ((unsigned) h.y << 16);
-    };
+// sm_86 has no e4m3 mma: the same codes go straight to f16 (every E2M1 value is exact in f16) and run the f16 m16n8k16 (a
+// thread's four k values as two pairs, A and B alike, so the sums are the same dot).  The f16 patterns' low bytes are zero:
+// the magnitudes' high bytes 0x00 0x38 0x3c 0x3e 0x40 0x42 0x44 0x46 (0, .5, 1, 1.5, 2, 3, 4, 6) from a byte permute, the
+// sign (bit 3 of the nibble) to bit 7 of the byte; selector 0x5040 spreads bytes 0, 1 to the high bytes of the two halves
+// of h0 (codes 0, 1), 0x7060 bytes 2, 3 to h1's (codes 2, 3)
+__device__ __forceinline__ void e2m1x4_f16x2(unsigned w, unsigned& h0, unsigned& h1) {
+    const unsigned hi4 = prmt(0x3e3c3800u, 0x46444240u, w & 0x7777u) | prmt(0u, 0x80808080u, (w >> 1) & 0x4444u);
+    h0 = prmt(0u, hi4, 0x5040u);
+    h1 = prmt(0u, hi4, 0x7060u);
+}
+// d = A (16 tokens x 16 values as f16 pairs: [0] token g's codes 4c, 4c + 1, [1] token g + 8's, [2], [3] their codes 4c + 2,
+// 4c + 3) * B (16 values x 8 weight rows), from a zero accumulator
+__device__ __forceinline__ void mma_f16(float* d, const unsigned (&a)[4], const unsigned (&b)[2]) {
     asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%10,%10,%10};\n"
                  : "=f"(d[0]), "=f"(d[1]), "=f"(d[2]), "=f"(d[3])
-                 : "r"(h2(a0)), "r"(h2(a1)), "r"(h2(a0 >> 16)), "r"(h2(a1 >> 16)), "r"(h2(b)), "r"(h2(b >> 16)), "f"(0.0f));
-#endif
+                 : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b[0]), "r"(b[1]), "f"(0.0f));
 }
+#endif
 #endif
 
 // E2M1 to nearest, ties to the even code, saturating: the rounding of cvt.rn.satfinite.e2m1x2.f32, which 8.9 lacks
@@ -685,6 +705,9 @@ __global__ __launch_bounds__(kAdaThreads, 1) void kernel_ada(const __grid_consta
         const unsigned char* bc = ac + kAdaACodes;
         const unsigned char* asc = bc + kAdaBCodes;
         const unsigned char* bsc = asc + kAdaAScales;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 890
+        if (wtk == 1 && token_begin + 64 >= p.tokens) continue;   // sm_86: the warp's 64 tokens are all past the end (its sums stay 0, unused)
+#endif
         {   // lane l converts the four group scales of the warp's tokens 2l, 2l + 1 and of its rows 2l, 2l + 1
             const int r = 2 * lane;
             const uint2 tb = *reinterpret_cast<const uint2*>(asc + (wtk * 64 + r) * 4);
@@ -704,16 +727,26 @@ __global__ __launch_bounds__(kAdaThreads, 1) void kernel_ada(const __grid_consta
 #pragma unroll
         for (int s = 0; s < 4; ++s) {   // group s: the thread's codes 4c .. 4c + 3 of it, from each of its rows
             const int off = (((s >> 1) ^ half_swap) << 4) + ((s & 1) << 3) + 2 * c;
-            const auto codes = [&](const unsigned char* tile, int row) {
-                return e2m1x4_e4m3(*reinterpret_cast<const unsigned short*>(tile + row * 32 + off));
+            const auto codes = [&](const unsigned char* tile, int row) -> unsigned {
+                return *reinterpret_cast<const unsigned short*>(tile + row * 32 + off);
             };
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
             unsigned a[4][2], b[8];
 #pragma unroll
             for (int mt = 0; mt < 4; ++mt)
 #pragma unroll
-                for (int h = 0; h < 2; ++h) a[mt][h] = codes(ac, wtk * 64 + mt * 16 + g + 8 * h);
+                for (int h = 0; h < 2; ++h) a[mt][h] = e2m1x4_e4m3(codes(ac, wtk * 64 + mt * 16 + g + 8 * h));
 #pragma unroll
-            for (int f = 0; f < 8; ++f) b[f] = codes(bc, ada_row<SWIGLU>(wrw, f) + g);
+            for (int f = 0; f < 8; ++f) b[f] = e2m1x4_e4m3(codes(bc, ada_row<SWIGLU>(wrw, f) + g));
+#else
+            unsigned a[4][4], b[8][2];   // f16 pairs, each fragment converted once a step, not once a product
+#pragma unroll
+            for (int mt = 0; mt < 4; ++mt)
+#pragma unroll
+                for (int h = 0; h < 2; ++h) e2m1x4_f16x2(codes(ac, wtk * 64 + mt * 16 + g + 8 * h), a[mt][h], a[mt][2 + h]);
+#pragma unroll
+            for (int f = 0; f < 8; ++f) e2m1x4_f16x2(codes(bc, ada_row<SWIGLU>(wrw, f) + g), b[f][0], b[f][1]);
+#endif
             float ts[8], rs[16];   // the step's scales of tokens (mt, h) and of rows (f, e)
 #pragma unroll
             for (int i = 0; i < 2; ++i)
@@ -726,7 +759,11 @@ __global__ __launch_bounds__(kAdaThreads, 1) void kernel_ada(const __grid_consta
 #pragma unroll
                 for (int mt = 0; mt < 4; ++mt) {
                     float d[4];
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
                     mma_e4m3(d, a[mt][0], a[mt][1], b[f]);
+#else
+                    mma_f16(d, a[mt], b[f]);
+#endif
                     acc[mt][f][0] = fmaf(d[0], ts[2 * mt] * rs[2 * f], acc[mt][f][0]);
                     acc[mt][f][1] = fmaf(d[1], ts[2 * mt] * rs[2 * f + 1], acc[mt][f][1]);
                     acc[mt][f][2] = fmaf(d[2], ts[2 * mt + 1] * rs[2 * f], acc[mt][f][2]);

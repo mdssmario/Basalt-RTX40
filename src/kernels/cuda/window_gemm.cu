@@ -273,7 +273,13 @@ const Kernel& kernel_for(const Call& c, int nt) {
     if (c.fmt == Format::F8) return detail::f8(f8_warps(c), nt);
     if (c.fmt == Format::Bf16) return detail::bf16(nt);
     if (c.fmt == Format::Q8) return detail::q8(nt);
+#if BASALT_CUDA_CC == 86
+    // sm_86: every window runs the wide kernels (2 blocks a SM, not the planning kernels' residency), so the plan's tiles,
+    // rows and residency are theirs (the first width's: the slices stay a function of the shapes alone)
+    return swiglu ? detail::nvfp4_swiglu_wide(1) : detail::nvfp4_wide(1);
+#else
     return swiglu ? detail::nvfp4_swiglu() : detail::nvfp4();
+#endif
 }
 
 }  // namespace

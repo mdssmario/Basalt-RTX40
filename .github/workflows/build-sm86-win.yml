@@ -2,7 +2,7 @@ name: build-sm86-win
 
 # A fast Windows x64 build for one compute capability (default sm_86, RTX 30-series) and one model (default museglimmer).
 # Not part of ci or release: run it by hand (Actions > build-sm86-win > Run workflow); the archive is an artifact, nothing is published.
-# No ccache launcher: the Windows runner's ccache is left out of this build (a clean one-model build is short enough).
+# Enables arch-scoped Windows ccache and optional -Xptxas=-v register/spill logging.
 on:
   workflow_dispatch:
     inputs:
@@ -16,6 +16,11 @@ on:
         required: false
         default: "86"
         type: string
+      ptxas_verbose:
+        description: "Pass -Xptxas=-v to nvcc for register/spill diagnostics"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -41,8 +46,8 @@ jobs:
       - uses: ./.github/actions/toolchain
         with:
           cuda-version: ${{ env.CUDA_VERSION }}
-          cache-key: windows-2022-sm86
-          save: 'false'
+          cache-key: windows-2022-sm${{ inputs.cuda_arch }}
+          save: 'true'
 
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
@@ -57,6 +62,10 @@ jobs:
           -DBASALT_PYTHON_ENV=OFF
           -DBASALT_CUDA_RUNPATH=OFF
           -DCMAKE_CUDA_ARCHITECTURES="$CUDA_ARCH"
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache
+          ${{ inputs.ptxas_verbose && '-DCMAKE_CUDA_FLAGS=-Xptxas=-v' || '' }}
 
       - name: Build
         run: cmake --build build -j "$(nproc)"

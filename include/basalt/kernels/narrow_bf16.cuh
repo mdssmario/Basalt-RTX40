@@ -73,18 +73,11 @@ __device__ __forceinline__ unsigned f16x2_bf16x2(unsigned f) {
 
 /// one E4M3FN byte as exact bf16 bits (software fallback for sm_80/sm_86, which have no cvt.rn.f16x2.e4m3x2; 8.9+ has it)
 __device__ __forceinline__ unsigned e4m3_to_bf16_sw(unsigned c) {
-    const unsigned s = (c & 0x80u) << 8;
-    const unsigned a = c & 0x7fu;
-    if (a == 0u) return s;
-    if (a == 0x7fu) return s | 0x7fc0u;
-    const unsigned e = a >> 3;
-    const unsigned m = a & 7u;
-    if (e == 0u) {   // subnormal m * 2^-9: normalise
-        const unsigned p = 31u - __clz(m);
-        const unsigned nm = (m << (3u - p)) & 7u;
-        return s | ((118u + p) << 7) | (nm << 4);
-    }
-    return s | ((e + 120u) << 7) | (m << 4);
+    // branch free: a normal is (a << 4) + (120 << 7); a subnormal m * 2^-9 shifts m up to 8..15 (lz = clz(m), 29..31)
+    const unsigned s = (c & 0x80u) << 8, a = c & 0x7fu, m = a & 7u, lz = __clz(m);
+    const unsigned sub = ((148u - lz) << 7) + ((m << (lz - 28u)) << 4);
+    const unsigned r = a >= 8u ? (a << 4) + 0x3c00u : sub;
+    return s | (a == 0u ? 0u : a == 0x7fu ? 0x7fc0u : r);
 }
 
 /// two E4M3 bytes (the low 16 bits of x, the low byte the lower half) as bf16x2 through f16x2
