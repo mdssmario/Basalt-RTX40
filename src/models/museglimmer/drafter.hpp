@@ -14,6 +14,7 @@
 // each row's best candidates picks the drafts, each with its chance. The model checks every draft: drafts change only the speed.
 #pragma once
 
+#include "basalt/core/graph.hpp"
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/kernels/gqa_attn.hpp"
 #include "basalt/kernels/logprobs.hpp"
@@ -106,6 +107,12 @@ struct DraftState {
     int64_t drawn_pos = -1;
     int32_t drawn_anchor = -1;
     uint64_t drawn_seed = 0x9E3779B97F4A7C15ull;
+    /// Solo (count == 1, tree, from == 0) draft_blocks CUDA graph: captures the single-stream kernel body (pos via d.bpos).
+    core::CapturedGraph draft_graph;
+    bool draft_graph_direct = false;
+    ~DraftState() {
+        draft_graph = core::CapturedGraph{};
+    }
 };
 
 

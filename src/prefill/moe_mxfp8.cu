@@ -535,68 +535,8 @@ __global__ __launch_bounds__(kThreads, W4 ? 2 : 1) void gemm_kernel(const GemmAr
 #pragma unroll
                 for (int mt = 0; mt < LiveMT; ++mt) sfa[mt] = asc[warp_m * Tile + mt * 16 + sfa_row];
 
-<<<<<<< HEAD
                 unsigned sfb[4];
                 const uint8_t* bp[4];
-=======
-            unsigned sfb[4];
-            const uint8_t* bp[4];
-            const unsigned kt_pad = W4 ? 0u : (unsigned) (kt * kBlockBytes);
-#pragma unroll
-            for (int r = 0; r < 4; ++r) {
-                const int sr = b_tile_row<SWIGLU>(warp_n, r) + group;
-                unsigned v;
-                if constexpr (W4) {   // the row's 4 raw blocks: their scales at 0, 17, 34, 51
-                    const uint8_t* p = bs + sr * kB4Row;
-                    bp[r] = p;
-                    v = (unsigned) p[0] | (unsigned) p[kB4Block] << 8 | (unsigned) p[2 * kB4Block] << 16 |
-                        (unsigned) p[3 * kB4Block] << 24;
-                } else {
-                    const int pad = (int) ((b_base_mod16[r] + kt_pad) & 15u);
-                    const uint8_t* p = bs + sr * kBRowStride + pad;
-                    bp[r] = p + 4;
-                    v = *reinterpret_cast<const uint32_t*>(p);
-                }
-                sfb[r] = v & ~__vcmpeq4(v, 0xffffffffu);
-            }
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 1000
-            // the thread's own rows' scale words (rows group and group + 8 of each token tile) and its accumulator
-            // columns' (2 tig and 2 tig + 1 of each weight tile): the block-scaled mma hands these out by lane
-            unsigned sa_w[4][2], sb_w[4][2];
-#pragma unroll
-            for (int mt = 0; mt < 4; ++mt) {
-                sa_w[mt][0] = asc[warp_m * 64 + mt * 16 + group];
-                sa_w[mt][1] = asc[warp_m * 64 + mt * 16 + group + 8];
-            }
-#pragma unroll
-            for (int r = 0; r < 4; ++r)
-#pragma unroll
-                for (int cc = 0; cc < 2; ++cc) {
-                    const int sr = b_tile_row<SWIGLU>(warp_n, r) + 2 * tig + cc;
-                    if constexpr (W4) {   // the row's 4 raw blocks: their scales at 0, 17, 34, 51
-                        const uint8_t* p = bs + sr * kB4Row;
-                        sb_w[r][cc] = (unsigned) p[0] | (unsigned) p[kB4Block] << 8 | (unsigned) p[2 * kB4Block] << 16 |
-                                      (unsigned) p[3 * kB4Block] << 24;
-                    } else {
-                        const uint8_t* src = w_src + (size_t) b_row<SWIGLU>(rb, sr, a.half) * row_bytes + (size_t) kt * kBlockBytes;
-                        const int pad = (int) (reinterpret_cast<uintptr_t>(src) & 15u);
-                        sb_w[r][cc] = *reinterpret_cast<const uint32_t*>(bs + sr * kBRowStride + pad);
-                    }
-                }
-#endif
-
-            auto step = [&]<int KS>() {
-                unsigned af[4][4];
-#pragma unroll
-                for (int mt = 0; mt < 4; ++mt)
-                    ldsm4(af[mt][0], af[mt][1], af[mt][2], af[mt][3],
-                          smem_addr(as + swa(warp_m * 64 + mt * 16 + a_row, KS * 32 + a_col)));
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 1000
-                unsigned ah[4][8];   // each A fragment widened to f16 once, for the four weight fragments that use it
-#pragma unroll
-                for (int mt = 0; mt < 4; ++mt) ada_a_h2(af[mt], ah[mt]);
-#endif
->>>>>>> 0c2c5a7df (sm_86 Phase 2A: direct E2M1->f16x2 prmt, branchless E4M3, 2-block/SM window_gemm, hoisted MXFP8, ccache)
 #pragma unroll
                 for (int r = 0; r < 4; ++r) {
                     const int sr = b_tile_row<SWIGLU>(warp_n, r) + group;
@@ -617,7 +557,6 @@ __global__ __launch_bounds__(kThreads, W4 ? 2 : 1) void gemm_kernel(const GemmAr
                     }
                 }
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 1000
-<<<<<<< HEAD
                 // the thread's own rows' scale words (rows group and group + 8 of each token tile) and its accumulator
                 // columns' (2 tig and 2 tig + 1 of each weight tile): the block-scaled mma hands these out by lane
                 unsigned sa_w[LiveMT][2], sb_w[4][2];

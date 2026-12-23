@@ -17,8 +17,19 @@ __device__ __forceinline__ uint32_t kv4_scale_code(float amax) {
     return (uint32_t) __nv_cvt_float_to_fp8(fmaxf(amax, 6.0f * 0.001953125f) / 6.0f, __NV_SATFINITE, __NV_E4M3);
 }
 
+__device__ __forceinline__ uint32_t kv4_e4m3_f16_bits(uint32_t c) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
+    return (uint32_t) __nv_cvt_fp8_to_halfraw((__nv_fp8_storage_t) c, __NV_E4M3).x;
+#else
+    const uint32_t s = (c & 0x80u) << 8, a = c & 0x7Fu, m = a & 7u, lz = __clz(m);
+    const uint32_t sub = ((36u - lz) << 10) + ((m << (lz - 28u)) << 7);
+    const uint32_t r = a >= 8u ? (a << 7) + 0x2000u : sub;
+    return s | (a == 0u ? 0u : a == 0x7Fu ? 0x7FFFu : r);
+#endif
+}
+
 __device__ __forceinline__ float kv4_scale_value(uint32_t code) {
-    return __half2float(__half(__nv_cvt_fp8_to_halfraw((__nv_fp8_storage_t) code, __NV_E4M3)));
+    return __half2float(__ushort_as_half((unsigned short) kv4_e4m3_f16_bits(code)));
 }
 
 /// The E2M1 code (magnitudes 0, .5, 1, 1.5, 2, 3, 4, 6 as 0..7, bit 3 the sign) nearest `v`, ties to the even code; |v| is
@@ -45,14 +56,19 @@ __device__ __forceinline__ float kv4_value(uint32_t code) {
 
 /// Eight channels from four code bytes (channel 2i in byte i's low nibble) and their group's scale byte, as four fp16 pairs.
 __device__ __forceinline__ uint4 kv4_decode8(uint32_t codes, uint32_t scale_code) {
-    const float s = kv4_scale_value(scale_code);
-    __half2 h[4];
+    const __half s_h = __ushort_as_half((unsigned short) kv4_e4m3_f16_bits(scale_code));
+    const __half2 s2 = __half2(s_h, s_h);
+    unsigned o[4];
 #pragma unroll
     for (int e = 0; e < 4; ++e) {
         const uint32_t b = (codes >> (8 * e)) & 0xffu;
-        h[e] = __floats2half2_rn(kv4_value(b & 15u) * s, kv4_value(b >> 4) * s);
+        const uint32_t c0 = b & 15u, c1 = b >> 4;
+        const uint32_t sel = ((c0 & 7u) << 4) | ((c1 & 7u) << 12);
+        const uint32_t h2 = __byte_perm(0x3E3C3800u, 0x46444240u, sel) | ((c0 & 8u) << 12) | ((c1 & 8u) << 28);
+        const __half2 v = __hmul2(*reinterpret_cast<const __half2*>(&h2), s2);
+        o[e] = *reinterpret_cast<const unsigned*>(&v);
     }
-    return *reinterpret_cast<uint4*>(h);
+    return make_uint4(o[0], o[1], o[2], o[3]);
 }
 
 }  // namespace basalt::models::museglimmer

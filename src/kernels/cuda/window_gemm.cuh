@@ -187,7 +187,8 @@ __global__ void __launch_bounds__(Cfg<F, RS, NM, CH, ST>::kThreads * CS / MW, 1)
     // (an offset from smem_raw, not a rounded integer cast back: the reads stay shared loads, not generic ones)
     uint8_t* const smem = TM ? smem_raw + ((1024u - (smem_u32(smem_raw) & 1023u)) & 1023u) : smem_raw;
     __shared__ int last;
-    __shared__ float xchg[NM == 2 && !kPair ? RS * kRows : 1];   // SwiGLU: the up rows for the gate warps
+    constexpr int kXchgCols = NT * 8 * CS;   // exact column width this specialization writes (saves 12 KiB static smem on T <= 16)
+    __shared__ float xchg[NM == 2 && !kPair ? RS * kXchgCols : 1];   // SwiGLU: the up rows for the gate warps
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31, g = lane >> 2, c = lane & 3;
     // an item of the grid is (row tile, K slice, row group), the group fastest: the blocks that run together read the
     // same weights, so a call of several groups reads each weight tile once from memory
@@ -593,7 +594,7 @@ __global__ void __launch_bounds__(Cfg<F, RS, NM, CH, ST>::kThreads * CS / MW, 1)
                         for (int j = 0; j < 4; ++j) {
                             const int col = ct0 + t * 8 + 2 * c + (j & 1);
                             const int rl = tile_row(mt) + 8 * (j >> 1);
-                            if (col < T) xchg[rl * kRows + col] = acc[mt][t][j] * su;
+                            if (col < T) xchg[rl * kXchgCols + col] = acc[mt][t][j] * su;
                         }
             if constexpr (!kPair) __syncthreads();
             if (wm == 0)
@@ -607,7 +608,7 @@ __global__ void __launch_bounds__(Cfg<F, RS, NM, CH, ST>::kThreads * CS / MW, 1)
                             const int rl = tile_row(mt) + 8 * (j >> 1);
                             if (col >= T || (!TM && row0 + rl >= rows)) continue;
                             const float gv = acc[mt][t][j] * sg;
-                            const float uv = kPair ? acc[mt + kTiles][t][j] * su : xchg[rl * kRows + col];
+                            const float uv = kPair ? acc[mt + kTiles][t][j] * su : xchg[rl * kXchgCols + col];
                             const float hv = gv / (1.0f + expf(-gv)) * uv;
                             const int64_t cg = c0 + col;
                             if (a.y[0]) a.y[0][cg * a.ld_y[0] + row0 + rl] = hv;

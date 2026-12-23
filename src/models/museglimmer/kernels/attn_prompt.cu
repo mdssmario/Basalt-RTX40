@@ -141,12 +141,15 @@ __device__ __forceinline__ void stage_kv_to_fp16_body(const uint8_t* __restrict_
         out = kv4_decode8(codes, sc);
     } else if constexpr (KF == (int) KvType::F8) {
         const uint2 w2 = *reinterpret_cast<const uint2*>(src + h * HD + 8 * g8);
-        const __half2 a0 = __half2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (w2.x & 0xffffu), __NV_E4M3));
-        const __half2 a1 = __half2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (w2.x >> 16), __NV_E4M3));
-        const __half2 a2 = __half2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (w2.y & 0xffffu), __NV_E4M3));
-        const __half2 a3 = __half2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (w2.y >> 16), __NV_E4M3));
-        out = make_uint4(*reinterpret_cast<const unsigned*>(&a0), *reinterpret_cast<const unsigned*>(&a1),
-                         *reinterpret_cast<const unsigned*>(&a2), *reinterpret_cast<const unsigned*>(&a3));
+        const auto f8x2 = [](unsigned x) -> unsigned {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
+            const __half2 h2v = __half2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) x, __NV_E4M3));
+            return *reinterpret_cast<const unsigned*>(&h2v);
+#else
+            return kv4_e4m3_f16_bits(x & 0xFFu) | (kv4_e4m3_f16_bits((x >> 8) & 0xFFu) << 16);
+#endif
+        };
+        out = make_uint4(f8x2(w2.x), f8x2(w2.x >> 16), f8x2(w2.y), f8x2(w2.y >> 16));
     } else {
         const uint2 w2 = *reinterpret_cast<const uint2*>(src + h * HD + 8 * g8);
         const __half* scales = reinterpret_cast<const __half*>(src + n_kv * HD);
@@ -213,7 +216,13 @@ struct Cfg {
     static constexpr int kRaw = kRawCodes + (KF == (int) KvType::I8 || KF == (int) KvType::N4 ? 2 * kKeys * 16 : 0);
     static constexpr int kRawAt = kStages * kStage;
     static constexpr int kBarAt = kRawAt + (kDirect ? 0 : kRawStages * kRaw);
-    static constexpr size_t smem() { return (size_t) kBarAt + (2 * kStages + kRawStages) * 8; }   // then the barriers
+    static constexpr size_t smem() {
+#if BASALT_CUDA_CC < 90
+        return (size_t) kBarAt;   // < 9.0 uses cp.async + named barriers, no mbarriers
+#else
+        return (size_t) kBarAt + (2 * kStages + kRawStages) * 8;   // then the barriers
+#endif
+    }
 };
 
 template <int KF, int kKeys, int kStages, int kRawStages>
@@ -318,12 +327,15 @@ __global__ void __launch_bounds__(Cfg<KF, kKeys, kStages, kRawStages>::kThreads,
                                       raw[C::kRawCodes + row * 16 + h * (HD / kKvGroup4) + c / 2]);
                 } else if constexpr (KF == (int) KvType::F8) {
                     const uint2 w2 = *reinterpret_cast<const uint2*>(raw + row * HD + 8 * c);
-                    const __half2 a0 = __half2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (w2.x & 0xffffu), __NV_E4M3));
-                    const __half2 a1 = __half2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (w2.x >> 16), __NV_E4M3));
-                    const __half2 a2 = __half2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (w2.y & 0xffffu), __NV_E4M3));
-                    const __half2 a3 = __half2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (w2.y >> 16), __NV_E4M3));
-                    out = make_uint4(*reinterpret_cast<const unsigned*>(&a0), *reinterpret_cast<const unsigned*>(&a1),
-                                     *reinterpret_cast<const unsigned*>(&a2), *reinterpret_cast<const unsigned*>(&a3));
+                    const auto f8x2 = [](unsigned x) -> unsigned {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
+                        const __half2 h = __half2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) x, __NV_E4M3));
+                        return *reinterpret_cast<const unsigned*>(&h);
+#else
+                        return kv4_e4m3_f16_bits(x & 0xFFu) | (kv4_e4m3_f16_bits((x >> 8) & 0xFFu) << 16);
+#endif
+                    };
+                    out = make_uint4(f8x2(w2.x), f8x2(w2.x >> 16), f8x2(w2.y), f8x2(w2.y >> 16));
                 } else {
                     const uint2 w2 = *reinterpret_cast<const uint2*>(raw + row * HD + 8 * c);
                     // code c exactly as fp16 (0x6400 | (c ^ 0x80) is 1024 + c + 128), times the scale rounded once: the
@@ -474,12 +486,15 @@ __global__ void __launch_bounds__(Cfg<KF, kKeys, kStages, kRawStages>::kThreads,
                                       raw[C::kRawCodes + row * 16 + h * (HD / kKvGroup4) + c / 2]);
                 } else if constexpr (KF == (int) KvType::F8) {
                     const uint2 w2 = *reinterpret_cast<const uint2*>(raw + row * HD + 8 * c);
-                    const __half2 a0 = __half2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (w2.x & 0xffffu), __NV_E4M3));
-                    const __half2 a1 = __half2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (w2.x >> 16), __NV_E4M3));
-                    const __half2 a2 = __half2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (w2.y & 0xffffu), __NV_E4M3));
-                    const __half2 a3 = __half2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (w2.y >> 16), __NV_E4M3));
-                    out = make_uint4(*reinterpret_cast<const unsigned*>(&a0), *reinterpret_cast<const unsigned*>(&a1),
-                                     *reinterpret_cast<const unsigned*>(&a2), *reinterpret_cast<const unsigned*>(&a3));
+                    const auto f8x2 = [](unsigned x) -> unsigned {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
+                        const __half2 h = __half2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) x, __NV_E4M3));
+                        return *reinterpret_cast<const unsigned*>(&h);
+#else
+                        return kv4_e4m3_f16_bits(x & 0xFFu) | (kv4_e4m3_f16_bits((x >> 8) & 0xFFu) << 16);
+#endif
+                    };
+                    out = make_uint4(f8x2(w2.x), f8x2(w2.x >> 16), f8x2(w2.y), f8x2(w2.y >> 16));
                 } else {
                     const uint2 w2 = *reinterpret_cast<const uint2*>(raw + row * HD + 8 * c);
                     // code c exactly as fp16 (0x6400 | (c ^ 0x80) is 1024 + c + 128), times the scale rounded once: the
@@ -504,7 +519,7 @@ __global__ void __launch_bounds__(Cfg<KF, kKeys, kStages, kRawStages>::kThreads,
                 *reinterpret_cast<uint4*>(kt + part * kKeys * HD + sw<kKeys>(rr, 8 * c)) = out;
             }
         };
-    const auto stage_tile = [&](int tile, int st) {
+    const auto issue_tile = [&](int tile, int st) {
         const int64_t pos_end = a.pos0 + rows;
         const int64_t cells = cache.cap < pos_end ? cache.cap : pos_end;
         const int c0 = cell0(tile);
@@ -525,10 +540,6 @@ __global__ void __launch_bounds__(Cfg<KF, kKeys, kStages, kRawStages>::kThreads,
                     }
                 }
             }
-            asm volatile("cp.async.commit_group;\n" ::: "memory");
-            asm volatile("cp.async.wait_group 0;\n" ::: "memory");
-            __threadfence_block();
-            bar_active(acount);
         } else {
             uint8_t* raw = sm + C::kRawAt;
 #pragma unroll
@@ -556,30 +567,34 @@ __global__ void __launch_bounds__(Cfg<KF, kKeys, kStages, kRawStages>::kThreads,
                     cp_async16z(raw + C::kRawCodes + x * 16, base + (ok ? cell : 0) * stride + at, ok);
                 }
             }
-            asm volatile("cp.async.commit_group;\n" ::: "memory");
-            asm volatile("cp.async.wait_group 0;\n" ::: "memory");
-            __threadfence_block();
-            bar_active(acount);
-            convert_ada(raw, reinterpret_cast<__half*>(sm + st * C::kStage), atid, active * 32);
+        }
+        asm volatile("cp.async.commit_group;\n" ::: "memory");
+    };
+    const auto finish_tile = [&](int st) {
+        asm volatile("cp.async.wait_group 0;\n" ::: "memory");
+        __threadfence_block();
+        bar_active(acount);
+        if constexpr (!C::kDirect) {
+            convert_ada(sm + C::kRawAt, reinterpret_cast<__half*>(sm + st * C::kStage), atid, active * 32);
             __threadfence_block();
             bar_active(acount);
         }
     };
-    stage_tile(t0, 0);
+    issue_tile(t0, 0);
+    finish_tile(0);
     qk(keys_of(0), sc);
     for (int i = 0; t0 + i <= t1; ++i) {
         const int st = i & 1, tile = t0 + i;
-        float sn[NK][4] = {};
-        if (tile < t1) {
-            stage_tile(tile + 1, st ^ 1);
-            qk(keys_of(st ^ 1), sn);
-        }
+        if (tile < t1) issue_tile(tile + 1, st ^ 1);
         soft_pv(tile, sc, keys_of(st) + kKeys * HD);
-        bar_active(acount);   // every warp's reads of the stage before the next tile's copies reuse it
+        if (tile < t1) {
+            finish_tile(st ^ 1);
 #pragma unroll
-        for (int x = 0; x < NK; ++x)
+            for (int x = 0; x < NK; ++x)
 #pragma unroll
-            for (int y = 0; y < 4; ++y) sc[x][y] = sn[x][y];
+                for (int y = 0; y < 4; ++y) sc[x][y] = 0.f;
+            qk(keys_of(st ^ 1), sc);
+        }
     }
 #else
     float sc[NK][4] = {};
@@ -753,6 +768,18 @@ void attn_prompt(const AttnPrompt& p, int rows, void* stream) {
     PromptArgs a{p.q, p.pos0, p.gate, p.ld_gate, p.sh, p.kv, p.out, {}, {}, {}, {}, 0, 0, 0};
     const cudaStream_t st = (cudaStream_t) stream;
     constexpr int F16 = (int) KvType::F16, I8 = (int) KvType::I8, F8 = (int) KvType::F8, N4 = (int) KvType::N4;
+#if BASALT_CUDA_CC < 90
+    // < 9.0 uses 2 fp16 stages (+ 1 raw stage when unstaged): staged I8/N4 use 12-warp F16 tiles (32 KiB smem),
+    // while short-prompt fallback keeps 2-block/SM smem (F16 48 KiB, I8 41 KiB, N4 37 KiB).
+    if (p.kv_type == KvType::F16) launch<F16, 48, 2>(a, rows, G, st);
+    else if (p.kv_type == KvType::I8) {
+        if (!try_launch_staged<I8, 32, 2>(p, a, rows, G, st)) launch<I8, 32, 2, 1>(a, rows, G, st);
+    } else if (p.kv_type == KvType::N4) {
+        if (!try_launch_staged<N4, 32, 2>(p, a, rows, G, st)) launch<N4, 32, 2, 1>(a, rows, G, st);
+    } else {
+        if (!try_launch_staged<F8, 48, 2>(p, a, rows, G, st)) launch<F8, 48, 2, 1>(a, rows, G, st);
+    }
+#else
     if (p.kv_type == KvType::F16) launch<F16, 48, 3>(a, rows, G, st);
     else if (p.kv_type == KvType::I8) {
         if (!try_launch_staged<I8, 32, 5>(p, a, rows, G, st)) launch<I8, 32, 4, 3>(a, rows, G, st);
@@ -761,6 +788,7 @@ void attn_prompt(const AttnPrompt& p, int rows, void* stream) {
     } else {
         if (!try_launch_staged<F8, 48, 3>(p, a, rows, G, st)) launch<F8, 48, 3, 2>(a, rows, G, st);
     }
+#endif
     if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess)
         throw std::runtime_error(std::string("museglimmer attn_prompt: ") + cudaGetErrorString(e));
 }
