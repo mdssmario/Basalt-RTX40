@@ -107,8 +107,10 @@ struct DraftState {
     int64_t drawn_pos = -1;
     int32_t drawn_anchor = -1;
     uint64_t drawn_seed = 0x9E3779B97F4A7C15ull;
-    /// Solo (count == 1, tree, from == 0) draft_blocks CUDA graph: captures the single-stream kernel body (pos via d.bpos).
+    /// Solo (count == 1, !split) draft_blocks CUDA graph: captures the full drafter + head + sel + logprobs body
+    /// (pos via d.bpos; keyed by draft_graph_from so disk-restored conversations with from > 0 also replay).
     core::CapturedGraph draft_graph;
+    int64_t draft_graph_from = -1;
     bool draft_graph_direct = false;
     ~DraftState() {
         draft_graph = core::CapturedGraph{};

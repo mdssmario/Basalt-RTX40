@@ -108,6 +108,10 @@ void Session::draft_commit(const float* dacc, int n, int64_t pos, cudaStream_t s
 
 void Session::draft_reset(int64_t pos) {
     if (!ds_) return;
+    if (ds_->from != pos) {
+        ds_->draft_graph = core::CapturedGraph{};
+        ds_->draft_graph_from = -1;
+    }
     ds_->from = ds_->end = pos;
     ds_->pending = 0;
 }
