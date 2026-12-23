@@ -28,9 +28,26 @@ __device__ __forceinline__ void e2m1x8_f16x2(uint32_t w, uint32_t (&d)[4]) {
 #endif
 }
 // the two halves of a word as two f16 pairs of E4M3 codes, exactly (read in place)
+// below 8.9 (sm_86) there is no cvt.rn.f16x2.e4m3x2: one E4M3FN byte as exact f16 bits in software (0x7F / 0xFF as NaN)
+__device__ __forceinline__ uint32_t e4m3_f16_sw(uint32_t c) {
+    const uint32_t s = (c & 0x80u) << 8, a = c & 0x7Fu;
+    if (a == 0u) return s;
+    if (a == 0x7Fu) return s | 0x7FFFu;
+    const uint32_t e = a >> 3, m = a & 7u;
+    if (e == 0u) {   // subnormal m * 2^-9: normalise
+        const uint32_t p = 31u - __clz(m);
+        return s | ((6u + p) << 10) | (((m << (3u - p)) & 7u) << 7);
+    }
+    return s | ((e + 8u) << 10) | (m << 7);
+}
 __device__ __forceinline__ void e4m3x4_f16x2(uint32_t w, uint32_t& lo, uint32_t& hi) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
     asm("{ .reg .b16 h0, h1; mov.b32 {h0, h1}, %2; cvt.rn.f16x2.e4m3x2 %0, h0; cvt.rn.f16x2.e4m3x2 %1, h1; }"
         : "=r"(lo), "=r"(hi) : "r"(w));
+#else
+    lo = e4m3_f16_sw(w & 0xFFu) | (e4m3_f16_sw((w >> 8) & 0xFFu) << 16);
+    hi = e4m3_f16_sw((w >> 16) & 0xFFu) | (e4m3_f16_sw(w >> 24) << 16);
+#endif
 }
 
 // The two E4M3 scale bytes of one raw NVFP4 block (db = the 16-bit pair, low byte = group 2b) as the FP16 pair

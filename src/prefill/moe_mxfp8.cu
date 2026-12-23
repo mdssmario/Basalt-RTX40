@@ -60,7 +60,7 @@ void ck(const char* what) {
     }
 }
 
-#if BASALT_CUDA_CC >= 89
+#if BASALT_CUDA_CC >= 86
 #include "moe_mxfp8_ops.cuh"
 template <bool SWIGLU>
 __device__ __forceinline__ int b_row(int rb, int sr, int half) {

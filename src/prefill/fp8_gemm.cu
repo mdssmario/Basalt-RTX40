@@ -362,9 +362,26 @@ struct AdaArgs {
     int nseg, ntok, k_cols, tok_tiles, epi;
 };
 
+// below 8.9 (sm_86) there is no cvt.rn.f16x2.e4m3x2: one E4M3FN byte as exact f16 bits in software (0x7F / 0xFF as NaN)
+__device__ __forceinline__ unsigned e4m3_f16_sw(unsigned c) {
+    const unsigned s = (c & 0x80u) << 8, a = c & 0x7Fu;
+    if (a == 0u) return s;
+    if (a == 0x7Fu) return s | 0x7FFFu;
+    const unsigned e = a >> 3, m = a & 7u;
+    if (e == 0u) {   // subnormal m * 2^-9: normalise
+        const unsigned p = 31u - __clz(m);
+        return s | ((6u + p) << 10) | (((m << (3u - p)) & 7u) << 7);
+    }
+    return s | ((e + 8u) << 10) | (m << 7);
+}
+
 __device__ __forceinline__ unsigned e4m3x2_h2(unsigned v) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
     const __half2_raw h = __nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (v & 0xffffu), __NV_E4M3);
     return (unsigned) h.x | ((unsigned) h.y << 16);
+#else
+    return e4m3_f16_sw(v & 0xFFu) | (e4m3_f16_sw((v >> 8) & 0xFFu) << 16);
+#endif
 }
 // The block's product as two m16n8k16 f16 products into FP32: exact f16 widen and f32 accumulation (the native
 // e4m3 mma drops low accumulator bits and fails the fp8_gemm_test bound vs double).
