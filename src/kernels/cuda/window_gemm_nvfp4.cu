@@ -6,6 +6,8 @@
 namespace basalt::kernels::wgemm::detail {
 namespace {
 constexpr int F = (int) Format::Nvfp4, CH = 256, ST = 4, MW = 1;
+// the wide kernels' stages: sm_86 (100 KiB of shared memory a SM) takes two, which fit two blocks a SM (the sums are the same)
+constexpr int STW = BASALT_CUDA_CC == 86 ? 2 : ST;
 }
 
 // the planning kernels: their rows and residency set a call's slices; every window runs the wide kernels below
@@ -24,12 +26,12 @@ const Kernel& nvfp4_swiglu() {
 // a tile's columns whether rows fill them or not, so there is a kernel for every 8 columns up to 32, then every 16.
 constexpr int RS_W = 128, MW_W = 2, RS_WG = 64;
 const Kernel& nvfp4_wide(int nt) {
-    static const Kernel k1 = make_kernel<F, RS_W, 1, CH, ST, 1, MW_W, 1, true>(),
-                        k2 = make_kernel<F, RS_W, 1, CH, ST, 2, MW_W, 1, true>(),
-                        k3 = make_kernel<F, RS_W, 1, CH, ST, 3, MW_W, 1, true>(),
-                        k4 = make_kernel<F, RS_W, 1, CH, ST, 4, MW_W, 1, true>(),
-                        k6 = make_kernel<F, RS_W, 1, CH, ST, 3, MW_W, 2, true>(),
-                        k8 = make_kernel<F, RS_W, 1, CH, ST, 4, MW_W, 2, true>();
+    static const Kernel k1 = make_kernel<F, RS_W, 1, CH, STW, 1, MW_W, 1, true>(),
+                        k2 = make_kernel<F, RS_W, 1, CH, STW, 2, MW_W, 1, true>(),
+                        k3 = make_kernel<F, RS_W, 1, CH, STW, 3, MW_W, 1, true>(),
+                        k4 = make_kernel<F, RS_W, 1, CH, STW, 4, MW_W, 1, true>(),
+                        k6 = make_kernel<F, RS_W, 1, CH, STW, 3, MW_W, 2, true>(),
+                        k8 = make_kernel<F, RS_W, 1, CH, STW, 4, MW_W, 2, true>();
     return nt > 6 ? k8 : nt > 4 ? k6 : nt > 3 ? k4 : nt > 2 ? k3 : nt > 1 ? k2 : k1;
 }
 
@@ -44,7 +46,7 @@ const Kernel& nvfp4_swiglu_wide(int nt, int64_t rows, int64_t K) {
     // A 128-row block pairs gate and up tiles in each warp. At 17..32 columns one pair per warp
     // keeps eight warps working on the line. The other paired widths use two pairs per warp.
     constexpr int pair_tiles = 4, pair_stages = 2;
-    static const Kernel k1 = make_kernel<F, RS_WG, 2, CH, ST, 1, MW_W, 1, true>(),
+    static const Kernel k1 = make_kernel<F, RS_WG, 2, CH, STW, 1, MW_W, 1, true>(),
                         k2 = make_kernel<F, RS_W, 2, CH, pair_stages, 2, pair_tiles, 1, true>(),
                         k3 = make_kernel<F, RS_W, 2, CH, pair_stages, 3, 2, 1, true>(),
                         k4 = make_kernel<F, RS_W, 2, CH, pair_stages, 4, 2, 1, true>(),
