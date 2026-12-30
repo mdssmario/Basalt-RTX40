@@ -761,7 +761,7 @@ template <bool SWIGLU, bool ADD, bool BF = false, bool F32 = false> void launch(
     ck(cudaGetLastError(), "product");
 }
 
-#elif BASALT_CUDA_CC >= 89
+#elif BASALT_CUDA_CC >= 86
 #include "fp4_dense_ada.cuh"
 #endif  // BASALT_CUDA_CC >= 100
 
@@ -860,7 +860,7 @@ void product(const void* w, const float* w_scale, int64_t rows, int64_t K, const
     p.ld = ld;
     if (add) launch<false, true>(p, w, nullptr, rows, K, act, tokens, (cudaStream_t) stream);
     else launch<false, false>(p, w, nullptr, rows, K, act, tokens, (cudaStream_t) stream);
-#elif BASALT_CUDA_CC >= 89
+#elif BASALT_CUDA_CC >= 86
     if (add) launch_ada<false, true>(w, nullptr, w_scale, nullptr, rows, K, act, gs, tokens, dst, ld, nullptr, (cudaStream_t) stream);
     else launch_ada<false, false>(w, nullptr, w_scale, nullptr, rows, K, act, gs, tokens, dst, ld, nullptr, (cudaStream_t) stream);
 #else
@@ -879,7 +879,7 @@ void product_bf16(const void* w, const float* w_scale, int64_t rows, int64_t K, 
     p.dst = reinterpret_cast<float*>(dst);
     p.ld = ld;
     launch<false, false, true>(p, w, nullptr, rows, K, act, tokens, (cudaStream_t) stream);
-#elif BASALT_CUDA_CC >= 89
+#elif BASALT_CUDA_CC >= 86
     launch_ada<false, false, true>(w, nullptr, w_scale, nullptr, rows, K, act, gs, tokens, dst, ld, nullptr, (cudaStream_t) stream);
 #else
     (void) w; (void) w_scale; (void) rows; (void) K; (void) act; (void) gs; (void) tokens; (void) dst; (void) ld; (void) stream;
@@ -897,7 +897,7 @@ void product_add_bf16(const void* w, const float* w_scale, int64_t rows, int64_t
     p.dst = reinterpret_cast<float*>(dst);
     p.ld = ld;
     launch<false, true, true>(p, w, nullptr, rows, K, act, tokens, (cudaStream_t) stream);
-#elif BASALT_CUDA_CC >= 89
+#elif BASALT_CUDA_CC >= 86
     launch_ada<false, true, true>(w, nullptr, w_scale, nullptr, rows, K, act, gs, tokens, dst, ld, nullptr, (cudaStream_t) stream);
 #else
     (void) w; (void) w_scale; (void) rows; (void) K; (void) act; (void) gs; (void) tokens; (void) dst; (void) ld; (void) stream;
@@ -936,7 +936,7 @@ void swiglu(const void* w_gate, const void* w_up, const float* s_gate, const flo
     p.hdst = reinterpret_cast<__nv_bfloat16*>(dst);
     p.ld = ld;
     launch<true, false>(p, w_gate, w_up, rows, K, act, tokens, (cudaStream_t) stream);
-#elif BASALT_CUDA_CC >= 89
+#elif BASALT_CUDA_CC >= 86
     launch_ada<true, false>(w_gate, w_up, s_gate, s_up, rows, K, act, gs, tokens, dst, ld, amax, (cudaStream_t) stream);
 #else
     (void) w_gate; (void) w_up; (void) s_gate; (void) s_up; (void) rows; (void) K; (void) act; (void) gs; (void) tokens; (void) dst; (void) ld; (void) stream; (void) amax;

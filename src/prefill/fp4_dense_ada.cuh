@@ -29,10 +29,18 @@ struct AdaParams {
 };
 
 __device__ __forceinline__ uint32_t ada_ue4m3_f16x2(uint32_t sb) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
     uint32_t d;
     asm("{ .reg .b32 r, z; .reg .b16 t; prmt.b32 r, %1, 0, 0x4400; cvt.u16.u32 t, r; cvt.rn.f16x2.e4m3x2 %0, t;"
         " and.b32 %0, %0, 0x7FFF7FFF; mov.b32 z, 0; max.f16x2 %0, %0, z; }" : "=r"(d) : "r"(sb));
     return d;
+#else
+    const uint32_t a = sb & 0x7Fu, m = a & 7u, lz = __clz(m);
+    const uint32_t sub = ((36u - lz) << 10) + ((m << (lz - 28u)) << 7);
+    const uint32_t r = a >= 8u ? (a << 7) + 0x2000u : sub;
+    const uint32_t h = (a == 0u || a == 0x7Fu) ? 0u : r;
+    return h * 0x10001u;
+#endif
 }
 // an E4M3 scale byte as fp32 (NaN and the sign bit as the block-scaled cores read a UE4M3: never in a pack)
 __device__ __forceinline__ float ada_scale(uint32_t sb) {
